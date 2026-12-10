@@ -1,15 +1,34 @@
 use crate::config::Config;
-use crate::diff::DiffData;
+use crate::diff::{DiffData, Hunk, LineType};
 use crate::grouper::llm::invoke_llm_full;
 use crate::grouper::SemanticGroup;
 use crate::llm_cli::{LlmInvocation, LlmProvider};
 use super::{ReviewSection, ReviewSource};
 
+/// Render a hunk's lines with unified-diff markers (`+` added, `-` removed,
+/// ` ` context). Without them, removed and added versions of the same line
+/// read as two declarations, and reviewers report false duplicates.
+fn format_hunk_lines(hunk: &Hunk) -> String {
+    hunk.lines
+        .iter()
+        .map(|l| {
+            let marker = match l.line_type {
+                LineType::Added => '+',
+                LineType::Removed => '-',
+                LineType::Context => ' ',
+            };
+            format!("{}{}", marker, l.content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn build_shared_context(group: &SemanticGroup, diff_data: &DiffData) -> String {
     let mut ctx = format!(
         "You are reviewing a group of related code changes called \"{}\".\n\
          Group description: {}\n\n\
-         The changes in this group:\n",
+         The changes in this group, in unified diff format: lines starting with \"+\" were added, \
+         lines starting with \"-\" were removed, and lines starting with a space are unchanged context.\n",
         group.label, group.description
     );
 
@@ -20,20 +39,12 @@ fn build_shared_context(group: &SemanticGroup, diff_data: &DiffData) -> String {
                 ctx.push_str(&format!("\nFILE: {}\n", path));
                 if change.hunks.is_empty() {
                     for (i, hunk) in f.hunks.iter().enumerate() {
-                        let content: String = hunk.lines.iter()
-                            .map(|l| l.content.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        ctx.push_str(&format!("HUNK {}:\n{}\n", i, content));
+                        ctx.push_str(&format!("HUNK {}:\n{}\n", i, format_hunk_lines(hunk)));
                     }
                 } else {
                     for &hi in &change.hunks {
                         if let Some(hunk) = f.hunks.get(hi) {
-                            let content: String = hunk.lines.iter()
-                                .map(|l| l.content.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            ctx.push_str(&format!("HUNK {}:\n{}\n", hi, content));
+                            ctx.push_str(&format!("HUNK {}:\n{}\n", hi, format_hunk_lines(hunk)));
                         }
                     }
                 }
@@ -297,6 +308,50 @@ mod tests {
             assert!(prompt.contains("FILE: src/foo.rs"), "missing FILE marker: {}", prompt);
             assert!(prompt.contains("HUNK 0:"), "missing HUNK marker: {}", prompt);
         }
+    }
+
+    #[test]
+    fn test_shared_context_marks_added_and_removed_lines() {
+        use crate::diff::{DiffFile, DiffLine};
+        use crate::grouper::GroupedChange;
+
+        let line = |line_type: LineType, content: &str| DiffLine {
+            line_type,
+            content: content.to_string(),
+            inline_segments: None,
+        };
+        let change = GroupedChange { file: "src/app.ts".to_string(), hunks: vec![0] };
+        let group = SemanticGroup::new("Imports".to_string(), "desc".to_string(), vec![change]);
+        let hunk = Hunk {
+            header: String::new(),
+            source_start: 1,
+            target_start: 1,
+            lines: vec![
+                line(LineType::Context, "import a from \"a\";"),
+                line(LineType::Removed, "import React, { useState } from \"react\";"),
+                line(LineType::Added, "import React, { useMemo } from \"react\";"),
+            ],
+        };
+        let file = DiffFile {
+            source_file: "a/src/app.ts".to_string(),
+            target_file: "b/src/app.ts".to_string(),
+            is_rename: false,
+            is_untracked: false,
+            hunks: vec![hunk],
+            added_count: 1,
+            removed_count: 1,
+        };
+        let diff = DiffData { files: vec![file], binary_files: vec![] };
+
+        let prompt = build_review_prompt(ReviewSection::Verdict, &group, &diff, &ReviewSource::BuiltIn);
+        assert!(
+            prompt.contains(
+                "HUNK 0:\n import a from \"a\";\n-import React, { useState } from \"react\";\n+import React, { useMemo } from \"react\";\n"
+            ),
+            "hunk lines should carry diff markers: {}",
+            prompt
+        );
+        assert!(prompt.contains("unified diff format"), "prompt should explain the markers: {}", prompt);
     }
 
     #[test]
