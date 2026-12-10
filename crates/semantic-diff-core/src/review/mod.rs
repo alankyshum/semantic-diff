@@ -165,7 +165,7 @@ pub const REVIEW_CACHE_SCHEMA_VERSION: u32 = 2;
 /// that would produce different LLM output for identical input. Bump this
 /// when editing built-in WHY/WHAT/HOW/VERDICT instructions, the diff
 /// formatting, or the lint rules.
-pub const REVIEW_PROMPT_VERSION: u32 = 1;
+pub const REVIEW_PROMPT_VERSION: u32 = 2;
 
 /// A self-contained fingerprint of the review source used for both
 /// provenance metadata (`SkillFileInfo` in `ResultDocument`) and per-section
